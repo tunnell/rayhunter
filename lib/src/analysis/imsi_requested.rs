@@ -29,74 +29,6 @@ const TIMEOUT_THRESHHOLD: usize = 50;
 
 const OTA_COPY_MAX_AGE: chrono::TimeDelta = chrono::TimeDelta::milliseconds(50);
 
-/// For NAS message with r8 and r15 message layouts, return security header
-/// (high nibble of first byte) if mobility mgmt.
-fn dl_nas_security_header(transfer: &DLInformationTransfer) -> Option<SecurityHeader> {
-    let DLInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
-        return None;
-    };
-    let nas = match c1 {
-        DLInformationTransferCriticalExtensions_c1::DlInformationTransfer_r8(ies) => {
-            match &ies.dedicated_info_type {
-                DLInformationTransfer_r8_IEsDedicatedInfoType::DedicatedInfoNAS(nas) => nas,
-                _ => return None,
-            }
-        }
-        DLInformationTransferCriticalExtensions_c1::DlInformationTransfer_r15(ies) => {
-            match &ies.dedicated_info_type_r15 {
-                Some(DLInformationTransfer_r15_IEsDedicatedInfoType_r15::DedicatedInfoNAS(nas)) => {
-                    nas
-                }
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    nas_security_header(nas)
-}
-
-fn ul_nas_security_header(transfer: &ULInformationTransfer) -> Option<SecurityHeader> {
-    let ULInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
-        return None;
-    };
-    let nas = match c1 {
-        ULInformationTransferCriticalExtensions_c1::UlInformationTransfer_r8(ies) => {
-            match &ies.dedicated_info_type {
-                ULInformationTransfer_r8_IEsDedicatedInfoType::DedicatedInfoNAS(nas) => nas,
-                _ => return None,
-            }
-        }
-        ULInformationTransferCriticalExtensions_c1::UlInformationTransfer_r16(ies) => {
-            match &ies.dedicated_info_type_r16 {
-                Some(ULInformationTransfer_r16_IEsDedicatedInfoType_r16::DedicatedInfoNAS_r16(
-                    nas,
-                )) => nas,
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    nas_security_header(nas)
-}
-
-fn nas_security_header(nas: &DedicatedInfoNAS) -> Option<SecurityHeader> {
-    let first = *nas.0.first()?;
-    if (first & 0x0F) != 0x07 {
-        return None;
-    }
-    match first >> 4 {
-        0 => Some(SecurityHeader::Plain),
-        1 | 3 => Some(SecurityHeader::IntegrityOnly),
-        2 | 4 => Some(SecurityHeader::Ciphered),
-        _ => Some(SecurityHeader::Other),
-    }
-}
-
-fn within_ota_window(earlier: DateTime<FixedOffset>, later: DateTime<FixedOffset>) -> bool {
-    let age = later - earlier;
-    age >= chrono::TimeDelta::zero() && age <= OTA_COPY_MAX_AGE
-}
-
 #[derive(PartialEq, Debug)]
 pub enum State {
     Unattached,
@@ -329,6 +261,74 @@ impl ImsiRequestedAnalyzer {
         }
         decode_packed_bcd(plmn)
     }
+}
+
+/// For NAS message with r8 and r15 message layouts, return security header
+/// (high nibble of first byte) if mobility mgmt.
+fn dl_nas_security_header(transfer: &DLInformationTransfer) -> Option<SecurityHeader> {
+    let DLInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
+        return None;
+    };
+    let nas = match c1 {
+        DLInformationTransferCriticalExtensions_c1::DlInformationTransfer_r8(ies) => {
+            match &ies.dedicated_info_type {
+                DLInformationTransfer_r8_IEsDedicatedInfoType::DedicatedInfoNAS(nas) => nas,
+                _ => return None,
+            }
+        }
+        DLInformationTransferCriticalExtensions_c1::DlInformationTransfer_r15(ies) => {
+            match &ies.dedicated_info_type_r15 {
+                Some(DLInformationTransfer_r15_IEsDedicatedInfoType_r15::DedicatedInfoNAS(nas)) => {
+                    nas
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    nas_security_header(nas)
+}
+
+fn ul_nas_security_header(transfer: &ULInformationTransfer) -> Option<SecurityHeader> {
+    let ULInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
+        return None;
+    };
+    let nas = match c1 {
+        ULInformationTransferCriticalExtensions_c1::UlInformationTransfer_r8(ies) => {
+            match &ies.dedicated_info_type {
+                ULInformationTransfer_r8_IEsDedicatedInfoType::DedicatedInfoNAS(nas) => nas,
+                _ => return None,
+            }
+        }
+        ULInformationTransferCriticalExtensions_c1::UlInformationTransfer_r16(ies) => {
+            match &ies.dedicated_info_type_r16 {
+                Some(ULInformationTransfer_r16_IEsDedicatedInfoType_r16::DedicatedInfoNAS_r16(
+                    nas,
+                )) => nas,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    nas_security_header(nas)
+}
+
+fn nas_security_header(nas: &DedicatedInfoNAS) -> Option<SecurityHeader> {
+    let first = *nas.0.first()?;
+    if (first & 0x0F) != 0x07 {
+        return None;
+    }
+    match first >> 4 {
+        0 => Some(SecurityHeader::Plain),
+        1 | 3 => Some(SecurityHeader::IntegrityOnly),
+        2 | 4 => Some(SecurityHeader::Ciphered),
+        _ => Some(SecurityHeader::Other),
+    }
+}
+
+fn within_ota_window(earlier: DateTime<FixedOffset>, later: DateTime<FixedOffset>) -> bool {
+    let age = later - earlier;
+    age >= chrono::TimeDelta::zero() && age <= OTA_COPY_MAX_AGE
 }
 
 impl Analyzer for ImsiRequestedAnalyzer {
