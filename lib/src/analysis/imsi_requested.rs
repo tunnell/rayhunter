@@ -31,7 +31,7 @@ const OTA_COPY_MAX_AGE: chrono::TimeDelta = chrono::TimeDelta::milliseconds(50);
 
 /// For NAS message with r8 and r15 message layouts, return security header
 /// (high nibble of first byte) if mobility mgmt.
-fn dl_nas_security_header(transfer: &DLInformationTransfer) -> Option<u8> {
+fn dl_nas_security_header(transfer: &DLInformationTransfer) -> Option<SecurityHeader> {
     let DLInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
         return None;
     };
@@ -55,7 +55,7 @@ fn dl_nas_security_header(transfer: &DLInformationTransfer) -> Option<u8> {
     nas_security_header(nas)
 }
 
-fn ul_nas_security_header(transfer: &ULInformationTransfer) -> Option<u8> {
+fn ul_nas_security_header(transfer: &ULInformationTransfer) -> Option<SecurityHeader> {
     let ULInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
         return None;
     };
@@ -79,17 +79,17 @@ fn ul_nas_security_header(transfer: &ULInformationTransfer) -> Option<u8> {
     nas_security_header(nas)
 }
 
-fn nas_security_header(nas: &DedicatedInfoNAS) -> Option<u8> {
+fn nas_security_header(nas: &DedicatedInfoNAS) -> Option<SecurityHeader> {
     let first = *nas.0.first()?;
-    ((first & 0x0F) == 0x07).then_some(first >> 4)
-}
-
-fn is_integrity_protected(security_header: u8) -> bool {
-    matches!(security_header, 1..=4)
-}
-
-fn is_ciphered(security_header: u8) -> bool {
-    matches!(security_header, 2 | 4)
+    if (first & 0x0F) != 0x07 {
+        return None;
+    }
+    match first >> 4 {
+        0 => Some(SecurityHeader::Plain),
+        1 | 3 => Some(SecurityHeader::IntegrityOnly),
+        2 | 4 => Some(SecurityHeader::Ciphered),
+        _ => Some(SecurityHeader::Other),
+    }
 }
 
 fn within_ota_window(earlier: DateTime<FixedOffset>, later: DateTime<FixedOffset>) -> bool {
@@ -105,8 +105,16 @@ pub enum State {
     AuthAccept,
     Disconnect,
     LikelyValidAttachReject,
-    ImeisvRequest(u8),
-    ImeisvResponse(u8),
+    ImeisvRequest(SecurityHeader),
+    ImeisvResponse(SecurityHeader),
+}
+
+#[derive(PartialEq, Debug)]
+pub enum SecurityHeader {
+    Plain,
+    IntegrityOnly,
+    Ciphered,
+    Other,
 }
 
 pub struct ImsiRequestedAnalyzer {
@@ -117,7 +125,7 @@ pub struct ImsiRequestedAnalyzer {
     likely_ue_plmn: Option<String>,
     /// From the SIM (EF_HPLMNwAcT). Empty means unknown, not a mismatch.
     home_plmn: BTreeSet<String>,
-    last_dl_nas_security_header: Option<(u8, DateTime<FixedOffset>)>,
+    last_dl_nas_security_header: Option<(SecurityHeader, DateTime<FixedOffset>)>,
     imeisv_requested: bool,
     imeisv_response_at: Option<DateTime<FixedOffset>>,
 }
@@ -230,29 +238,31 @@ impl ImsiRequestedAnalyzer {
                 self.timeout_counter = 0;
             }
 
-            (_, State::ImeisvRequest(header)) => {
-                if is_ciphered(*header) {
+            (_, State::ImeisvRequest(header)) => match header {
+                SecurityHeader::Ciphered => {
                     self.flag = Some(Event {
                         event_type: EventType::Informational,
                         message: "IMEISV requested with NAS integrity protection and ciphering, normal on some networks".to_string(),
                     });
-                } else if is_integrity_protected(*header) {
+                }
+                SecurityHeader::IntegrityOnly => {
                     self.flag = Some(Event {
                         event_type: EventType::Low,
                         message:
                             "IMEISV requested with NAS integrity protection but without ciphering"
                                 .to_string(),
                     });
-                } else {
+                }
+                SecurityHeader::Plain | SecurityHeader::Other => {
                     self.flag = Some(Event {
                         event_type: EventType::High,
                         message: "IMEISV requested without NAS integrity protection".to_string(),
                     });
                 }
-            }
+            },
 
             (_, State::ImeisvResponse(header)) => {
-                if !is_ciphered(*header) {
+                if *header != SecurityHeader::Ciphered {
                     self.flag = Some(Event {
                         event_type: EventType::High,
                         message: "IMEISV sent without NAS ciphering".to_string(),
