@@ -143,12 +143,6 @@ impl ImsiRequestedAnalyzer {
         }
     }
 
-    /// Check security header of over-the-air copy.
-    fn ota_security_header(&mut self, timestamp: DateTime<FixedOffset>) -> Option<u8> {
-        let (header, seen_at) = self.last_dl_nas_security_header.take()?;
-        within_ota_window(seen_at, timestamp).then_some(header)
-    }
-
     /// Whether the tower broadcasts a PLMN this subscriber has a legitimate
     /// relationship with.
     fn enb_is_home_network(&self) -> bool {
@@ -361,7 +355,7 @@ impl Analyzer for ImsiRequestedAnalyzer {
             match &**inner {
                 LteInformationElement::NAS(payload) => {
                     self.imeisv_response_at = None;
-                    let ota_header = self.ota_security_header(timestamp);
+                    let maybe_ota_header = self.last_dl_nas_security_header.take();
                     match payload {
                         NASMessage::EMMMessage(EMMMessage::EMMAttachRequest(request)) => {
                             let maybe_plmn = self.tai_to_plmn_str(request.old_tai.inner.as_ref());
@@ -374,10 +368,11 @@ impl Analyzer for ImsiRequestedAnalyzer {
                             self.transition(State::AttachRequest, packet_num);
                         }
                         NASMessage::EMMMessage(EMMMessage::EMMIdentityRequest(request)) => {
-                            self.imeisv_requested =
-                                matches!(request.id_type.inner, IDTypeV::IMEISV);
+                            self.imeisv_requested = request.id_type.inner == IDTypeV::IMEISV;
+                            // Check security header of over-the-air copy.
                             if self.imeisv_requested
-                                && let Some(header) = ota_header
+                                && let Some((header, seen_at)) = maybe_ota_header
+                                && within_ota_window(seen_at, timestamp)
                             {
                                 self.transition(State::ImeisvRequest(header), packet_num);
                             } else {
@@ -385,7 +380,8 @@ impl Analyzer for ImsiRequestedAnalyzer {
                             }
                         }
                         NASMessage::EMMMessage(EMMMessage::EMMIdentityResponse(_)) => {
-                            if std::mem::take(&mut self.imeisv_requested) {
+                            if self.imeisv_requested {
+                                self.imeisv_requested = false;
                                 self.imeisv_response_at = Some(timestamp);
                             }
                         }
@@ -427,10 +423,12 @@ impl Analyzer for ImsiRequestedAnalyzer {
                         transfer,
                     )) = &rrc_payload.message
                         && let Some(header) = ul_nas_security_header(transfer)
-                        && let Some(sent_at) = self.imeisv_response_at.take()
-                        && within_ota_window(sent_at, timestamp)
+                        && let Some(sent_at) = self.imeisv_response_at
                     {
-                        self.transition(State::ImeisvResponse(header), packet_num);
+                        self.imeisv_response_at = None;
+                        if within_ota_window(sent_at, timestamp) {
+                            self.transition(State::ImeisvResponse(header), packet_num);
+                        }
                     }
                 }
 
