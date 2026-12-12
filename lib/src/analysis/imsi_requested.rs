@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_imeisv_request_after_auth_is_informational() {
+    fn test_protected_imeisv_request_after_auth_is_informational() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_PROTECTED),
@@ -580,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_imeisv_request_after_auth_is_high() {
+    fn test_plain_imeisv_request_after_auth_is_high() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_PLAIN),
@@ -594,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_imeisv_request_before_auth_is_high() {
+    fn test_plain_imeisv_request_before_auth_is_high() {
         let events = run(&[dl_dcch(DL_PLAIN), nas(ID_REQUEST_IMEISV)]);
         assert_eq!(highs(&events), 1);
         assert_eq!(
@@ -604,14 +604,14 @@ mod tests {
     }
 
     #[test]
-    fn imeisv_request_after_auth_without_ota_copy_keeps_old_alert() {
+    fn test_imeisv_request_after_auth_without_ota_copy_keeps_old_alert() {
         let events = run(&[nas(AUTH_RESPONSE), nas(ID_REQUEST_IMEISV)]);
         assert_eq!(highs(&events), 1);
         assert_eq!(events[0].message, "Identity requested after auth request");
     }
 
     #[test]
-    fn integrity_only_imeisv_request_is_low() {
+    fn test_integrity_only_imeisv_request_is_low() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_INTEGRITY_ONLY),
@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn imsi_and_imei_requests_after_auth_are_still_high_even_if_protected() {
+    fn test_imsi_and_imei_requests_after_auth_are_still_high_even_if_protected() {
         for request in [ID_REQUEST_IMSI, ID_REQUEST_IMEI] {
             let events = run(&[nas(AUTH_RESPONSE), dl_dcch(DL_PROTECTED), nas(request)]);
             assert_eq!(highs(&events), 1);
@@ -631,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn ciphered_imeisv_response_raises_nothing_more() {
+    fn test_ciphered_imeisv_response_raises_nothing_more() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_PROTECTED),
@@ -644,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn unciphered_imeisv_response_is_high() {
+    fn test_unciphered_imeisv_response_is_high() {
         for ul in [UL_INTEGRITY_ONLY, UL_PLAIN] {
             let events = run(&[
                 nas(AUTH_RESPONSE),
@@ -660,20 +660,20 @@ mod tests {
     }
 
     #[test]
-    fn response_to_imsi_request_is_not_checked() {
+    fn test_response_to_imsi_request_is_not_checked() {
         let events = run(&[nas(ID_REQUEST_IMSI), nas(ID_RESPONSE), ul_dcch(UL_PLAIN)]);
         assert!(events.is_empty());
     }
 
     #[test]
-    fn imsi_request_after_auth_is_high() {
+    fn test_imsi_request_after_auth_is_high() {
         let events = run(&[nas(AUTH_RESPONSE), nas(ID_REQUEST_IMSI)]);
         assert_eq!(highs(&events), 1);
         assert_eq!(events[0].message, "Identity requested after auth request");
     }
 
     #[test]
-    fn imsi_request_after_protected_imeisv_exchange_is_still_high() {
+    fn test_imsi_request_after_protected_imeisv_exchange_is_still_high() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_PROTECTED),
@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_ota_copy_is_not_trusted() {
+    fn test_stale_ota_copy_is_not_trusted() {
         let events = run_timed(&[
             (nas(AUTH_RESPONSE), 0),
             (dl_dcch(DL_PROTECTED), 0),
@@ -702,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_imeisv_response_ota_copy_is_ignored() {
+    fn test_stale_imeisv_response_ota_copy_is_ignored() {
         let events = run_timed(&[
             (nas(AUTH_RESPONSE), 0),
             (dl_dcch(DL_PROTECTED), 0),
@@ -715,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn ota_copy_only_vouches_for_the_next_nas_message() {
+    fn test_ota_copy_only_vouches_for_the_next_nas_message() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_PROTECTED),
@@ -727,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn imeisv_response_slot_is_cleared_by_the_next_nas_message() {
+    fn test_imeisv_response_slot_is_cleared_by_the_next_nas_message() {
         let events = run(&[
             nas(AUTH_RESPONSE),
             dl_dcch(DL_PROTECTED),
@@ -741,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_does_not_erase_plain_imeisv_request_high() {
+    fn test_timeout_does_not_erase_plain_imeisv_request_high() {
         let mut messages = vec![nas(ID_REQUEST_IMSI)];
         messages.resize_with(TIMEOUT_THRESHHOLD - 2, || nas(EMM_INFORMATION));
         messages.push(dl_dcch(DL_PLAIN));
