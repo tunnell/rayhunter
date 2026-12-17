@@ -85,7 +85,7 @@ fn nas_security_header(nas: &DedicatedInfoNAS) -> Option<u8> {
 }
 
 fn is_integrity_protected(security_header: u8) -> bool {
-    matches!(security_header, 1..=4)
+    matches!(security_header, 1 | 2 | 4)
 }
 
 fn is_ciphered(security_header: u8) -> bool {
@@ -490,6 +490,9 @@ mod tests {
     const DL_INTEGRITY_ONLY: &[u8] = &[
         0x0c, 0x00, 0x48, 0xbb, 0xce, 0x6c, 0xea, 0x68, 0x0d, 0xaa, 0x2d, 0xc0,
     ];
+    const DL_NEW_SECURITY_CONTEXT: &[u8] = &[
+        0x0c, 0x00, 0x49, 0xbb, 0xce, 0x6c, 0xea, 0x68, 0x0d, 0xaa, 0x2d, 0xc0,
+    ];
     const EMM_INFORMATION: &[u8] = &[0x07, 0x61];
     const ID_RESPONSE: &[u8] = &[0x07, 0x56, 0x09, 0x33, 0, 0, 0, 0, 0, 0, 0, 0xf0];
     const UL_PROTECTED: &[u8] = &[
@@ -610,6 +613,20 @@ mod tests {
         ]);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event_type, EventType::Low);
+    }
+
+    #[test]
+    fn imeisv_request_with_security_mode_command_header_is_high() {
+        let events = run(&[
+            nas(AUTH_RESPONSE),
+            dl_dcch(DL_NEW_SECURITY_CONTEXT),
+            nas(ID_REQUEST_IMEISV),
+        ]);
+        assert_eq!(highs(&events), 1);
+        assert_eq!(
+            events[0].message,
+            "IMEISV requested without NAS integrity protection"
+        );
     }
 
     #[test]
