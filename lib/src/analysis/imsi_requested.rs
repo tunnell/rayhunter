@@ -18,10 +18,7 @@ use telcom_parser::lte_rrc::{
     DLInformationTransfer_r8_IEsDedicatedInfoType,
     DLInformationTransfer_r15_IEsDedicatedInfoType_r15, DLInformationTransferCriticalExtensions,
     DLInformationTransferCriticalExtensions_c1, DedicatedInfoNAS, UL_CCCH_MessageType,
-    UL_CCCH_MessageType_c1, UL_DCCH_MessageType, UL_DCCH_MessageType_c1, ULInformationTransfer,
-    ULInformationTransfer_r8_IEsDedicatedInfoType,
-    ULInformationTransfer_r16_IEsDedicatedInfoType_r16, ULInformationTransferCriticalExtensions,
-    ULInformationTransferCriticalExtensions_c1,
+    UL_CCCH_MessageType_c1,
 };
 use telcom_parser::lte_rrc::{MCC_MNC_Digit, PLMN_Identity, PLMN_IdentityList};
 
@@ -47,30 +44,6 @@ fn dl_nas_security_header(transfer: &DLInformationTransfer) -> Option<u8> {
                 Some(DLInformationTransfer_r15_IEsDedicatedInfoType_r15::DedicatedInfoNAS(nas)) => {
                     nas
                 }
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    nas_security_header(nas)
-}
-
-fn ul_nas_security_header(transfer: &ULInformationTransfer) -> Option<u8> {
-    let ULInformationTransferCriticalExtensions::C1(c1) = &transfer.critical_extensions else {
-        return None;
-    };
-    let nas = match c1 {
-        ULInformationTransferCriticalExtensions_c1::UlInformationTransfer_r8(ies) => {
-            match &ies.dedicated_info_type {
-                ULInformationTransfer_r8_IEsDedicatedInfoType::DedicatedInfoNAS(nas) => nas,
-                _ => return None,
-            }
-        }
-        ULInformationTransferCriticalExtensions_c1::UlInformationTransfer_r16(ies) => {
-            match &ies.dedicated_info_type_r16 {
-                Some(ULInformationTransfer_r16_IEsDedicatedInfoType_r16::DedicatedInfoNAS_r16(
-                    nas,
-                )) => nas,
                 _ => return None,
             }
         }
@@ -106,7 +79,6 @@ pub enum State {
     Disconnect,
     LikelyValidAttachReject,
     ImeisvRequest(u8),
-    ImeisvResponse(u8),
 }
 
 pub struct ImsiRequestedAnalyzer {
@@ -118,8 +90,6 @@ pub struct ImsiRequestedAnalyzer {
     /// From the SIM (EF_HPLMNwAcT). Empty means unknown, not a mismatch.
     home_plmn: BTreeSet<String>,
     last_dl_nas_security_header: Option<(u8, DateTime<FixedOffset>)>,
-    imeisv_requested: bool,
-    imeisv_response_at: Option<DateTime<FixedOffset>>,
 }
 
 impl Default for ImsiRequestedAnalyzer {
@@ -138,8 +108,6 @@ impl ImsiRequestedAnalyzer {
             likely_ue_plmn: None,
             home_plmn,
             last_dl_nas_security_header: None,
-            imeisv_requested: false,
-            imeisv_response_at: None,
         }
     }
 
@@ -258,13 +226,6 @@ impl ImsiRequestedAnalyzer {
                 });
             }
 
-            (_, State::ImeisvResponse(header)) if !is_ciphered(*header) => {
-                self.flag = Some(Event {
-                    event_type: EventType::High,
-                    message: "IMEISV sent without NAS ciphering".to_string(),
-                });
-            }
-
             // All other transitions proceeed
             _ => {
                 debug!(
@@ -278,7 +239,7 @@ impl ImsiRequestedAnalyzer {
             // LikelyValidAttachReject is a special case of Disconnect so after handling any special
             // behavior above, we transition to the standard Disconnect state.
             State::LikelyValidAttachReject => self.state = State::Disconnect,
-            State::ImeisvRequest(_) | State::ImeisvResponse(_) => {}
+            State::ImeisvRequest(_) => {}
             _ => self.state = next_state,
         }
     }
@@ -359,7 +320,6 @@ impl Analyzer for ImsiRequestedAnalyzer {
         if let InformationElement::LTE(inner) = ie {
             match &**inner {
                 LteInformationElement::NAS(payload) => {
-                    self.imeisv_response_at = None;
                     let ota_header = self.ota_security_header(timestamp);
                     match payload {
                         NASMessage::EMMMessage(EMMMessage::EMMAttachRequest(request)) => {
@@ -373,19 +333,12 @@ impl Analyzer for ImsiRequestedAnalyzer {
                             self.transition(State::AttachRequest, packet_num);
                         }
                         NASMessage::EMMMessage(EMMMessage::EMMIdentityRequest(request)) => {
-                            self.imeisv_requested =
-                                matches!(request.id_type.inner, IDTypeV::IMEISV);
-                            if self.imeisv_requested
+                            if matches!(request.id_type.inner, IDTypeV::IMEISV)
                                 && let Some(header) = ota_header
                             {
                                 self.transition(State::ImeisvRequest(header), packet_num);
                             } else {
                                 self.transition(State::IdentityRequest, packet_num);
-                            }
-                        }
-                        NASMessage::EMMMessage(EMMMessage::EMMIdentityResponse(_)) => {
-                            if std::mem::take(&mut self.imeisv_requested) {
-                                self.imeisv_response_at = Some(timestamp);
                             }
                         }
                         NASMessage::EMMMessage(EMMMessage::EMMAttachComplete(_))
@@ -421,26 +374,12 @@ impl Analyzer for ImsiRequestedAnalyzer {
                     _ => {}
                 },
 
-                LteInformationElement::UlDcch(rrc_payload) => {
-                    if let UL_DCCH_MessageType::C1(UL_DCCH_MessageType_c1::UlInformationTransfer(
-                        transfer,
-                    )) = &rrc_payload.message
-                        && let Some(header) = ul_nas_security_header(transfer)
-                        && let Some(sent_at) = self.imeisv_response_at.take()
-                        && within_ota_window(sent_at, timestamp)
-                    {
-                        self.transition(State::ImeisvResponse(header), packet_num);
-                    }
-                }
-
                 LteInformationElement::DlDcch(rrc_payload) => {
                     if let DL_DCCH_MessageType::C1(DL_DCCH_MessageType_c1::RrcConnectionRelease(
                         _,
                     )) = rrc_payload.message
                     {
                         self.transition(State::Disconnect, packet_num);
-                        self.imeisv_requested = false;
-                        self.imeisv_response_at = None;
                     }
                     // Grab header.
                     if let DL_DCCH_MessageType::C1(DL_DCCH_MessageType_c1::DlInformationTransfer(
@@ -495,15 +434,6 @@ mod tests {
     ];
     const EMM_INFORMATION: &[u8] = &[0x07, 0x61];
     const ID_RESPONSE: &[u8] = &[0x07, 0x56, 0x09, 0x33, 0, 0, 0, 0, 0, 0, 0, 0xf0];
-    const UL_PROTECTED: &[u8] = &[
-        0x48, 0x02, 0x44, 0xeb, 0x45, 0x0e, 0x13, 0xe0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    const UL_INTEGRITY_ONLY: &[u8] = &[
-        0x48, 0x02, 0x42, 0xeb, 0x45, 0x0e, 0x13, 0xe0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
-    const UL_PLAIN: &[u8] = &[
-        0x48, 0x02, 0x40, 0xea, 0xc1, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    ];
 
     fn time() -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339("2026-11-08T13:12:11+00:00").unwrap()
@@ -520,14 +450,6 @@ mod tests {
     fn dl_dcch(payload: &[u8]) -> InformationElement {
         InformationElement::try_from(&GsmtapMessage {
             header: GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::DlDcch)),
-            payload: payload.to_vec(),
-        })
-        .expect("failed to parse test RRC message")
-    }
-
-    fn ul_dcch(payload: &[u8]) -> InformationElement {
-        InformationElement::try_from(&GsmtapMessage {
-            header: GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::UlDcch)),
             payload: payload.to_vec(),
         })
         .expect("failed to parse test RRC message")
@@ -639,41 +561,6 @@ mod tests {
     }
 
     #[test]
-    fn ciphered_imeisv_response_raises_nothing_more() {
-        let events = run(&[
-            nas(AUTH_RESPONSE),
-            dl_dcch(DL_PROTECTED),
-            nas(ID_REQUEST_IMEISV),
-            nas(ID_RESPONSE),
-            ul_dcch(UL_PROTECTED),
-        ]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, EventType::Informational);
-    }
-
-    #[test]
-    fn unciphered_imeisv_response_is_high() {
-        for ul in [UL_INTEGRITY_ONLY, UL_PLAIN] {
-            let events = run(&[
-                nas(AUTH_RESPONSE),
-                dl_dcch(DL_PROTECTED),
-                nas(ID_REQUEST_IMEISV),
-                nas(ID_RESPONSE),
-                ul_dcch(ul),
-            ]);
-            assert_eq!(highs(&events), 1);
-            assert_eq!(events.len(), 2);
-            assert_eq!(events[1].message, "IMEISV sent without NAS ciphering");
-        }
-    }
-
-    #[test]
-    fn response_to_imsi_request_is_not_checked() {
-        let events = run(&[nas(ID_REQUEST_IMSI), nas(ID_RESPONSE), ul_dcch(UL_PLAIN)]);
-        assert!(events.is_empty());
-    }
-
-    #[test]
     fn imsi_request_after_auth_is_high() {
         let events = run(&[nas(AUTH_RESPONSE), nas(ID_REQUEST_IMSI)]);
         assert_eq!(highs(&events), 1);
@@ -687,7 +574,6 @@ mod tests {
             dl_dcch(DL_PROTECTED),
             nas(ID_REQUEST_IMEISV),
             nas(ID_RESPONSE),
-            ul_dcch(UL_PROTECTED),
             nas(ID_REQUEST_IMSI),
         ]);
         assert_eq!(highs(&events), 1);
@@ -710,19 +596,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_imeisv_response_ota_copy_is_ignored() {
-        let events = run_timed(&[
-            (nas(AUTH_RESPONSE), 0),
-            (dl_dcch(DL_PROTECTED), 0),
-            (nas(ID_REQUEST_IMEISV), 0),
-            (nas(ID_RESPONSE), 0),
-            (ul_dcch(UL_PLAIN), OTA_COPY_MAX_AGE.num_milliseconds() + 1),
-        ]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, EventType::Informational);
-    }
-
-    #[test]
     fn ota_copy_only_vouches_for_the_next_nas_message() {
         let events = run(&[
             nas(AUTH_RESPONSE),
@@ -732,20 +605,6 @@ mod tests {
         ]);
         assert_eq!(highs(&events), 1);
         assert_eq!(events[0].message, "Identity requested after auth request");
-    }
-
-    #[test]
-    fn imeisv_response_slot_is_cleared_by_the_next_nas_message() {
-        let events = run(&[
-            nas(AUTH_RESPONSE),
-            dl_dcch(DL_PROTECTED),
-            nas(ID_REQUEST_IMEISV),
-            nas(ID_RESPONSE),
-            nas(EMM_INFORMATION),
-            ul_dcch(UL_PLAIN),
-        ]);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].event_type, EventType::Informational);
     }
 
     #[test]
